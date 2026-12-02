@@ -16,15 +16,16 @@ from ultralytics import YOLO
 
 if __package__:
     from .video_source import resolve_video_path, open_video_capture, LatestFrameCapture, VideoPlayback
-    from .crosswalk_roi import detect_crosswalk_roi
+    from .crosswalk_yolo_roi import detect_crosswalk_rois
     from .roi_polygon import select_polygon, normalized_points, pixel_polygon, contains_point
 else:
     from video_source import resolve_video_path, open_video_capture, LatestFrameCapture, VideoPlayback
-    from crosswalk_roi import detect_crosswalk_roi
+    from crosswalk_yolo_roi import detect_crosswalk_rois
     from roi_polygon import select_polygon, normalized_points, pixel_polygon, contains_point
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = '우회전 보조 - 카메라 시연'
+PERSON_NAMES = {'person', 'pedestrian', 'people', 'human', 'humans'}
 
 
 def fit(img, max_w=1280, max_h=800):
@@ -37,12 +38,15 @@ def fit(img, max_w=1280, max_h=800):
 
 def select_roi(frame):
     image, _ = fit(frame, 900, 700)
-    print('경계를 따라 점을 찍고 Enter로 확정하세요. 오른쪽 클릭=점 취소, C/Esc=취소.', flush=True)
+    print('경계를 따라 점을 찍으세요. N=영역 추가, Enter=전체 확정, Esc=취소.', flush=True)
     return select_polygon(image, text_fit)
 
 
-def auto_detect_crosswalk_roi(frame):
-    return detect_crosswalk_roi(frame)
+def auto_detect_crosswalk_roi(frame, *, device=''):
+    regions = detect_crosswalk_rois(frame, device=device)
+    if len(regions) == 1:
+        return regions[0]
+    return regions or None
 
 
 def prepare_frame(frame, max_size):
@@ -50,17 +54,29 @@ def prepare_frame(frame, max_size):
     return fit(frame, max_size, max_size)[0] if max_size else frame
 
 
+def roi_regions(roi):
+    """Read one rectangle or polygon, or a list of regions with independent vertices."""
+    if not isinstance(roi, list) or not roi:
+        raise ValueError('횡단보도 영역이 비어 있거나 형식이 잘못되었습니다.')
+    first = roi[0]
+    if isinstance(first, list) and first:
+        if isinstance(first[0], list) or len(first) == 4:
+            return roi
+    return [roi]
+
+
 def save_roi(roi_path, roi):
     """사용자가 지정한 동일 파일에 영역을 갱신합니다."""
-    normalized_points(roi)  # 기존 사각형과 새 다각형 모두 검사합니다.
+    for region in roi_regions(roi):
+        normalized_points(region)
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roi_path.write_text(json.dumps({'roi': roi}, indent=2), encoding='utf-8')
 
 
-def refresh_auto_roi(frame, roi_path):
+def refresh_auto_roi(frame, roi_path, *, device=''):
     """현재 프레임에서 한 번 재탐색하고 성공한 경우 같은 파일에 저장합니다."""
-    print('횡단보도 자동 탐색 중(색상 기반 추정)...', flush=True)
-    roi = auto_detect_crosswalk_roi(frame)
+    print('횡단보도 자동 탐지 중(YOLO 모델)...', flush=True)
+    roi = auto_detect_crosswalk_roi(frame, device=device)
     if roi is None:
         print('자동 탐색 실패. a=자동 재탐색, z=수동 영역 지정', flush=True)
         return None
@@ -147,10 +163,48 @@ def draw_panel(height, width, signal, crossing, nearby, alert_hold, red_hold, la
     return panel
 
 
+def pedestrian_classes(model):
+    names = model.names
+    entries = names.items() if isinstance(names, dict) else enumerate(names)
+    return [int(index) for index, name in entries if str(name).strip().lower() in PERSON_NAMES]
+
+
+def pedestrian_boxes(boxes):
+    if boxes is None or not len(boxes):
+        return []
+    bounds = boxes.xyxy.int().cpu().tolist()
+    ids = boxes.id
+    return list(zip(bounds, ids.int().cpu().tolist() if ids is not None else [None] * len(bounds)))
+
+
+def foot_position(bounds, width, height):
+    x1, _, x2, y2 = bounds
+    return max(0, min(width - 1, (x1 + x2) // 2)), max(0, min(height - 1, y2))
+
+
+def add_unmatched_boxes(detections, candidates):
+    """Keep existing tracks when another prediction covers the same person."""
+    for box, ident in candidates:
+        x1, y1, x2, y2 = box
+        area = (x2 - x1) * (y2 - y1)
+        if area <= 0:
+            continue
+        for other, _ in detections:
+            ox1, oy1, ox2, oy2 = other
+            intersection = (max(0, min(x2, ox2) - max(x1, ox1))
+                            * max(0, min(y2, oy2) - max(y1, oy1)))
+            smaller_area = min(area, (ox2 - ox1) * (oy2 - oy1))
+            if smaller_area > 0 and intersection >= .7 * smaller_area:
+                break
+        else:
+            detections.append((box, ident))
+
+
 def main():
     p = argparse.ArgumentParser(description='카메라 실시간 보행자 감지 및 추적')
     p.add_argument('--source', default='0', help='웹캠 0, USB 카메라 1 또는 RTSP/HTTP 주소, 영상 파일 경로')
-    p.add_argument('--model', default=str(ROOT / 'yolo11n.pt'))
+    base_weights = ROOT / 'yolo11n.pt'
+    p.add_argument('--model', default=str(base_weights))
     p.add_argument('--conf', type=float, default=.3)
     p.add_argument('--imgsz', type=int, default=640)
     p.add_argument('--max-frame-size', type=int, default=1280,
@@ -158,7 +212,9 @@ def main():
     p.add_argument('--video-mode', choices=('auto', 'realtime', 'all'), default='auto',
                    help='기본은 원본 시간에 맞춰 프레임 선택. --output 저장 시에는 전체 프레임 처리')
     p.add_argument('--device', default='', help='비우면 자동 선택. CPU는 cpu, NVIDIA GPU는 0')
-    p.add_argument('--roi-file', default=None, help='영역을 갱신할 동일 파일. 상대 경로는 model 폴더 기준입니다.')
+    roi_options = p.add_mutually_exclusive_group()
+    roi_options.add_argument('--roi-file', default=None, help='영역을 갱신할 동일 파일. 상대 경로는 model 폴더 기준입니다.')
+    roi_options.add_argument('--fixed-roi', help='Use the crosswalk polygon in this JSON file for the entire run')
     p.add_argument('--output', default='', help='분석 화면을 MP4로 저장할 경로')
     p.add_argument('--max-width', type=int, default=1280)
     p.add_argument('--max-height', type=int, default=800)
@@ -188,10 +244,20 @@ def main():
         if not model_path.is_absolute() and not model_path.is_file() and (ROOT / model_path).is_file():
             model_path = ROOT / model_path
         model = YOLO(str(model_path))
-        names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
-        people = [int(i) for i, v in names.items() if str(v).strip().lower() in ('person', 'pedestrian', 'people', 'human', 'humans')]
+        people = pedestrian_classes(model)
         if not people:
-            p.error(f'모델에 사람 클래스가 없습니다: {names}')
+            p.error(f'모델에 사람 클래스가 없습니다: {model.names}')
+        use_base_fallback = model_path.resolve() != base_weights.resolve()
+        fallback_model = None
+        fallback_people = []
+        raw_boxes = None
+
+        def keep_detections_before_tracking(predictor):
+            nonlocal raw_boxes
+            raw_boxes = predictor.results[0].boxes
+
+        # ByteTrack may hide a detection until a new track is confirmed.
+        model.add_callback('on_predict_postprocess_end', keep_detections_before_tracking)
     try:
         cap, frame = open_video_capture(source, a.camera_backend)
     except RuntimeError as exc:
@@ -216,7 +282,9 @@ def main():
         if realtime_file:
             playback = VideoPlayback(cap, source_fps)
             print(f'영상 실시간 재생: 원본 {source_fps:.2f} FPS, 처리 지연 시 중간 프레임을 건너뜁니다.', flush=True)
-        if a.roi_file:
+        if a.fixed_roi:
+            roi_path = Path(a.fixed_roi)
+        elif a.roi_file:
             roi_path = Path(a.roi_file)
         elif isinstance(source, int):
             roi_path = ROOT / f'config/camera_{source}_roi.json'
@@ -228,9 +296,18 @@ def main():
         if not roi_path.is_absolute():
             roi_path = ROOT / roi_path
         roi_path = roi_path.resolve()
-        # 저장 파일의 존재와 무관하게 실행할 때마다 현재 화면에서 새로 탐색합니다.
-        # 실패하면 전체 화면의 보행자 감지를 계속하며 a/z로 다시 지정할 수 있습니다.
-        roi = refresh_auto_roi(frame, roi_path)
+        if a.fixed_roi:
+            try:
+                roi = json.loads(roi_path.read_text(encoding='utf-8'))['roi']
+                for region in roi_regions(roi):
+                    normalized_points(region)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                p.error(f'Invalid fixed ROI file {roi_path}: {exc}')
+            print(f'Fixed crosswalk ROI: {roi_path}', flush=True)
+        else:
+            # 저장 파일의 존재와 무관하게 실행할 때마다 현재 화면에서 새로 탐색합니다.
+            # 실패하면 전체 화면의 보행자 감지를 계속하며 a/z로 다시 지정할 수 있습니다.
+            roi = refresh_auto_roi(frame, roi_path, device=a.device)
         output_size = (frame.shape[1]*2, frame.shape[0])
         if a.output:
             out = Path(a.output)
@@ -238,7 +315,9 @@ def main():
             writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*'mp4v'), source_fps, output_size)
             if not writer.isOpened():
                 raise RuntimeError(f'영상 파일을 저장할 수 없습니다: {out}')
-        if is_live:
+        if is_live and a.fixed_roi:
+            print('Fixed ROI active: q=quit, p=pause', flush=True)
+        elif is_live:
             print('실시간 분석 시작: q=종료, p=일시 정지, a=자동 재탐색, z=수동 지정', flush=True)
             if roi is None:
                 print('전체 화면의 보행자를 감지합니다. a=자동 재탐색, z=수동 영역 지정', flush=True)
@@ -281,37 +360,57 @@ def main():
                     height, width = frame.shape[:2]
                     if writer and (width*2, height) != output_size:
                         raise RuntimeError('입력 해상도가 변경되어 녹화를 종료합니다. 다시 실행하세요.')
-                    if roi is not None:
-                        roi_shape = pixel_polygon(roi, width, height)
-                        roi_left, roi_top = np.rint(roi_shape.min(axis=0)).astype(int)
+                    regions = roi_regions(roi) if roi is not None else []
+                    roi_shapes = [pixel_polygon(region, width, height) for region in regions]
+                    raw_boxes = None
                     result = model.track(frame, persist=True, tracker='bytetrack.yaml',
                                          classes=people, imgsz=a.imgsz, conf=a.conf,
                                          verbose=False, **device_options)[0]
+                    detections = pedestrian_boxes(result.boxes)
+                    if raw_boxes is not result.boxes:
+                        add_unmatched_boxes(detections, pedestrian_boxes(raw_boxes))
+
+                    if use_base_fallback and roi_shapes:
+                        feet = [foot_position(bounds, width, height) for bounds, _ in detections]
+                        empty_regions = [shape for shape in roi_shapes
+                                         if not any(contains_point(shape, foot) for foot in feet)]
+                        if empty_regions:
+                            if fallback_model is None:
+                                fallback_model = YOLO(str(base_weights))
+                                fallback_people = pedestrian_classes(fallback_model)
+                            if fallback_people:
+                                fallback = fallback_model.predict(
+                                    frame, classes=fallback_people, imgsz=a.imgsz, conf=a.conf,
+                                    verbose=False, **device_options)[0]
+                                additional = [
+                                    (bounds, None) for bounds, _ in pedestrian_boxes(fallback.boxes)
+                                    if any(contains_point(shape, foot_position(bounds, width, height))
+                                           for shape in empty_regions)
+                                ]
+                                add_unmatched_boxes(detections, additional)
                     view = frame.copy()
-                    if roi is not None:
+                    for roi_shape in roi_shapes:
+                        roi_left, roi_top = np.rint(roi_shape.min(axis=0)).astype(int)
                         cv2.polylines(view, [np.rint(roi_shape).astype(np.int32)], True, (255,185,0), 2, cv2.LINE_AA)
                         text_fit(view, '횡단보도 영역', int(roi_left), max(20,int(roi_top)-8), .6, (255,185,0))
-                    boxes = result.boxes
                     n_crossing = n_nearby = 0
                     next_inside = {}
                     entered_red = False
-                    if boxes is not None:
-                        ids = boxes.id.int().cpu().tolist() if boxes.id is not None else [None]*len(boxes)
-                        for box, ident in zip(boxes, ids):
-                            x1,y1,x2,y2 = map(int, box.xyxy[0].tolist())
-                            foot = (max(0,min(width-1,(x1+x2)//2)), max(0,min(height-1,y2)))
-                            inside = roi is not None and contains_point(roi_shape, foot)
-                            n_crossing += inside
-                            n_nearby += not inside
-                            if ident is not None:
-                                if inside and previous_inside.get(ident) is False and signal == 'RED':
-                                    entered_red = True
-                                next_inside[ident] = inside
-                            color = (30,70,240) if inside else (0,200,240)
-                            cv2.rectangle(view,(x1,y1),(x2,y2),color,2)
-                            cv2.circle(view,foot,4,color,-1)
-                            text_fit(view, f'{"영역 안" if inside else "보행자"} #{ident if ident is not None else "?"}',
-                                     max(2,x1),max(20,y1-7),.5,color)
+                    for bounds, ident in detections:
+                        x1, y1, x2, y2 = bounds
+                        foot = foot_position(bounds, width, height)
+                        inside = any(contains_point(shape, foot) for shape in roi_shapes)
+                        n_crossing += inside
+                        n_nearby += not inside
+                        if ident is not None:
+                            if inside and previous_inside.get(ident) is False and signal == 'RED':
+                                entered_red = True
+                            next_inside[ident] = inside
+                        color = (30,70,240) if inside else (0,200,240)
+                        cv2.rectangle(view,(x1,y1),(x2,y2),color,2)
+                        cv2.circle(view,foot,4,color,-1)
+                        text_fit(view, f'{"영역 안" if inside else "보행자"} #{ident if ident is not None else "?"}',
+                                 max(2,x1),max(20,y1-7),.5,color)
                     previous_inside = next_inside
                     now = time.monotonic()
                     if n_crossing:
@@ -352,11 +451,11 @@ def main():
                 signal = 'RED'
             elif key == ord('u'):
                 signal = 'UNKNOWN'
-            elif key == ord('a'):
+            elif key == ord('a') and not a.fixed_roi:
                 # 모델이나 입력을 재시작하지 않고 최신 화면의 영역만 다시 찾습니다.
                 latest = live_capture.latest() if live_capture else None
                 auto_frame = prepare_frame(latest.image, a.max_frame_size) if latest is not None else frame
-                new_roi = refresh_auto_roi(auto_frame, roi_path)
+                new_roi = refresh_auto_roi(auto_frame, roi_path, device=a.device)
                 if new_roi is not None:
                     roi = new_roi
                     previous_inside.clear()
@@ -368,7 +467,7 @@ def main():
                     last_fps = 0.0
                 elif roi is not None:
                     print('현재 사용 중인 횡단보도 영역을 유지합니다.', flush=True)
-            elif key == ord('z'):
+            elif key == ord('z') and not a.fixed_roi:
                 # 영역 선택 때만 의도적으로 한 프레임을 고정합니다.
                 if playback:
                     playback.pause()
