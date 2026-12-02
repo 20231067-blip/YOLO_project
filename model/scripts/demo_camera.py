@@ -1,6 +1,6 @@
 """저장 영상, USB 웹캠, RTSP/IP 스트림을 이용한 우회전 보행자 경고 시연입니다.
-연구·시연 전용입니다. 보행자 신호는 수동 입력하며 법적·교통 상황을 자동 판단하지 않습니다.
-단축키: a 자동 재탐색, z 수동 다각형 지정, g 녹색, r 적색, u 알 수 없음, p 일시 정지, q 종료.
+연구·시연 전용입니다. 법적·교통 상황을 자동 판단하지 않습니다.
+단축키: a 자동 재탐색, z 수동 다각형 지정, p 일시 정지, q 종료.
 관심 영역 좌표는 정규화하여 카메라·시점별로 --roi-file에 저장합니다.
 """
 import argparse
@@ -128,39 +128,57 @@ def text_fit(img, msg, x, y, font_scale, color, thick=2):
     img[y1:y2, x1:x2] = cv2.cvtColor(np.asarray(crop), cv2.COLOR_RGB2BGR)
 
 
-def draw_panel(height, width, signal, crossing, nearby, alert_hold, red_hold, last_fps,
+def draw_panel(height, width, crossing, nearby, alert_hold, last_fps,
                live=False, frame_age_ms=0.0, roi_defined=True):
-    signal_label = {'GREEN': '녹색', 'RED': '적색', 'UNKNOWN': '알 수 없음'}[signal]
-    panel = np.full((height, width, 3), (30, 37, 44), dtype=np.uint8)
-    if red_hold:
-        label, detail, color = '경고', '적색 신호 중 새 진입 감지(미확인)', (45, 65, 225)
-    elif crossing or alert_hold:
-        label, detail, color = '경고', '횡단보도 안에 보행자가 있습니다', (45, 65, 225)
+    if crossing or alert_hold:
+        label, detail, color = '경고', '횡단보도 안에 보행자가 있습니다', (205, 35, 30)
     elif nearby:
-        label, detail, color = '주의', '주변에서 보행자가 감지되었습니다', (0, 175, 255)
+        label, detail, color = '주의', '주변에서 보행자가 감지되었습니다', (163, 85, 12)
     else:
-        label, detail, color = '확인 필요', '감지된 보행자가 없습니다', (125, 145, 150)
+        label, detail, color = '확인 필요', '감지된 보행자가 없습니다', (84, 92, 99)
     if not roi_defined and not nearby:
         detail = '전체 화면에서 보행자를 분석 중입니다'
-    base = min(width/620, height/720, 1.15)
-    bar_top = max(60, round(height*.10))
-    bar_bottom = min(height-1, bar_top+max(48, round(height*.11)))
-    cv2.rectangle(panel, (12, bar_top), (width-12, bar_bottom), color, -1)
-    text_fit(panel, '카메라 실시간 분석' if live else '우회전 보조 / 시연', 16, max(25,bar_top-18), .75*base, (245,245,245))
-    text_fit(panel, label, 23, bar_top+max(34,round((bar_bottom-bar_top)*.7)), 1.4*base, (255,255,255), 2)
-    y = min(height-80, bar_bottom+44)
-    text_fit(panel, detail, 16, y, .7*base, (245,245,245))
+
+    panel = Image.new('RGB', (width, height), (246, 248, 248))
+    draw = ImageDraw.Draw(panel)
+    ink = (35, 35, 35)
+    muted = (85, 90, 96)
+    margin = min(width // 4, max(12, round(width * .035)))
+    max_text_width = width - 2 * margin
+    scale = min(height, width * 1.5)
+
+    def center(message, position, proportion, fill=ink, *, bold=False):
+        size = max(9, round(scale * proportion))
+        stroke = int(bold and size >= 18)
+        while True:
+            font = korean_font(size)
+            left, _, right, _ = font.getbbox(message, anchor='mm', stroke_width=stroke)
+            if right - left <= max_text_width or size <= 9:
+                break
+            size = max(9, round(size * .88))
+        draw.text((width // 2, round(height * position)), message, font=font,
+                  fill=fill, anchor='mm', stroke_width=stroke)
+
+    for position in (.19, .60):
+        y = round(height * position)
+        draw.line((margin, y, width - 1 - margin, y), fill=(192, 197, 201),
+                  width=max(1, round(scale * .003)))
+
+    center('스마트 보행 시스템', .080, .073, bold=True)
+    center('카메라 실시간 분석' if live else '저장 영상 시연', .148, .034, muted)
+    center(label, .355, .165, color, bold=True)
+    center(detail, .515, .049)
+
     counts = (f'횡단 중: {crossing}명 | 주변 감지: {nearby}명' if roi_defined
               else f'전체 화면 보행자: {nearby}명 | a=자동 z=수동')
-    text_fit(panel, counts, 16, y+35, .62*base, (235,235,235))
-    text_fit(panel, f'보행자 신호(수동): {signal_label}', 16, y+70, .6*base, (155,220,255))
+    center(counts, .665, .046)
     performance = f'분석: {last_fps:.1f} FPS'
     if live:
         performance += f' | 수신 후 {frame_age_ms:.0f} ms'
-    text_fit(panel, performance, 16, y+105, .56*base, (180,210,220))
-    text_fit(panel, '운전자가 직접 횡단보도 상황을 확인해야 합니다.', 16, max(y+145, height-56), .55*base, (210,210,210), 1)
-    text_fit(panel, 'g=녹색 r=적색 u=모름 a=자동 z=수동 p=정지 q=종료', 16, height-18, .45*base, (190,190,190), 1)
-    return panel
+    center(performance, .74, .036, muted)
+    center('운전자가 직접 횡단보도 상황을 확인해야 합니다.', .872, .032, muted)
+    center('a=자동 z=수동 p=정지 q=종료', .946, .029, muted)
+    return cv2.cvtColor(np.asarray(panel), cv2.COLOR_RGB2BGR)
 
 
 def pedestrian_classes(model):
@@ -200,6 +218,35 @@ def add_unmatched_boxes(detections, candidates):
             detections.append((box, ident))
 
 
+def preview_size(fallback):
+    try:
+        _, _, width, height = cv2.getWindowImageRect(TITLE)
+    except cv2.error:
+        return fallback
+    return (width, height) if width >= 2 and height >= 1 else fallback
+
+
+def compose_preview(view, size, panel_args, panel_options):
+    width, height = size
+    source_height, source_width = view.shape[:2]
+    # Leave room for the warning panel while fitting wide and portrait video.
+    video_area = min(width - max(1, round(width * .28)),
+                     max(1, round(width * .36), round(height * source_width / source_height)))
+    scale = min(video_area / source_width, height / source_height)
+    video_width = max(1, round(source_width * scale))
+    video_height = max(1, round(source_height * scale))
+    interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+    video = cv2.resize(view, (video_width, video_height), interpolation=interpolation)
+
+    preview = np.empty((height, width, 3), dtype=np.uint8)
+    preview[:, :video_area] = (29, 31, 34)
+    left = (video_area - video_width) // 2
+    top = (height - video_height) // 2
+    preview[top:top + video_height, left:left + video_width] = video
+    preview[:, video_area:] = draw_panel(height, width - video_area, *panel_args, **panel_options)
+    return preview
+
+
 def main():
     p = argparse.ArgumentParser(description='카메라 실시간 보행자 감지 및 추적')
     p.add_argument('--source', default='0', help='웹캠 0, USB 카메라 1 또는 RTSP/HTTP 주소, 영상 파일 경로')
@@ -216,8 +263,8 @@ def main():
     roi_options.add_argument('--roi-file', default=None, help='영역을 갱신할 동일 파일. 상대 경로는 model 폴더 기준입니다.')
     roi_options.add_argument('--fixed-roi', help='Use the crosswalk polygon in this JSON file for the entire run')
     p.add_argument('--output', default='', help='분석 화면을 MP4로 저장할 경로')
-    p.add_argument('--max-width', type=int, default=1280)
-    p.add_argument('--max-height', type=int, default=800)
+    p.add_argument('--max-width', type=int, default=1280, help='시작 시 미리보기 창의 너비')
+    p.add_argument('--max-height', type=int, default=800, help='시작 시 미리보기 창의 높이')
     p.add_argument('--live-timeout', type=float, default=5.0, help='새 카메라 프레임 수신 제한 시간(초)')
     p.add_argument('--camera-backend', choices=('auto', 'dshow', 'msmf'), default='auto')
     p.add_argument('--check-camera', action='store_true', help='영상 입력 연결만 확인한 뒤 종료')
@@ -247,9 +294,6 @@ def main():
         people = pedestrian_classes(model)
         if not people:
             p.error(f'모델에 사람 클래스가 없습니다: {model.names}')
-        use_base_fallback = model_path.resolve() != base_weights.resolve()
-        fallback_model = None
-        fallback_people = []
         raw_boxes = None
 
         def keep_detections_before_tracking(predictor):
@@ -321,18 +365,23 @@ def main():
             print('실시간 분석 시작: q=종료, p=일시 정지, a=자동 재탐색, z=수동 지정', flush=True)
             if roi is None:
                 print('전체 화면의 보행자를 감지합니다. a=자동 재탐색, z=수동 영역 지정', flush=True)
-        signal = 'UNKNOWN'
-        previous_inside = {}
-        crossing_until = red_until = 0.0
+        crossing_until = 0.0
         paused = False
         last_fps = 0.0
         last_analysis_at = None
         last_sequence = 0
-        preview = None
+        panel_args = None
+        display_state = None
+        preview_dirty = False
         first_file_frame = True
         device_options = {'device': a.device} if a.device else {}
-        cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL)
+        initial_preview_size = (max(2, a.max_width), a.max_height)
+        cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL | cv2.WINDOW_FREERATIO)
         window_created = True
+        try:
+            cv2.resizeWindow(TITLE, *initial_preview_size)
+        except cv2.error:
+            pass
         while True:
             # 일시 정지 중에도 입력 중단을 확인하고 캡처는 계속 진행합니다.
             packet = live_capture.latest(last_sequence) if live_capture else None
@@ -370,68 +419,50 @@ def main():
                     if raw_boxes is not result.boxes:
                         add_unmatched_boxes(detections, pedestrian_boxes(raw_boxes))
 
-                    if use_base_fallback and roi_shapes:
-                        feet = [foot_position(bounds, width, height) for bounds, _ in detections]
-                        empty_regions = [shape for shape in roi_shapes
-                                         if not any(contains_point(shape, foot) for foot in feet)]
-                        if empty_regions:
-                            if fallback_model is None:
-                                fallback_model = YOLO(str(base_weights))
-                                fallback_people = pedestrian_classes(fallback_model)
-                            if fallback_people:
-                                fallback = fallback_model.predict(
-                                    frame, classes=fallback_people, imgsz=a.imgsz, conf=a.conf,
-                                    verbose=False, **device_options)[0]
-                                additional = [
-                                    (bounds, None) for bounds, _ in pedestrian_boxes(fallback.boxes)
-                                    if any(contains_point(shape, foot_position(bounds, width, height))
-                                           for shape in empty_regions)
-                                ]
-                                add_unmatched_boxes(detections, additional)
                     view = frame.copy()
                     for roi_shape in roi_shapes:
                         roi_left, roi_top = np.rint(roi_shape.min(axis=0)).astype(int)
                         cv2.polylines(view, [np.rint(roi_shape).astype(np.int32)], True, (255,185,0), 2, cv2.LINE_AA)
                         text_fit(view, '횡단보도 영역', int(roi_left), max(20,int(roi_top)-8), .6, (255,185,0))
                     n_crossing = n_nearby = 0
-                    next_inside = {}
-                    entered_red = False
                     for bounds, ident in detections:
                         x1, y1, x2, y2 = bounds
                         foot = foot_position(bounds, width, height)
                         inside = any(contains_point(shape, foot) for shape in roi_shapes)
                         n_crossing += inside
                         n_nearby += not inside
-                        if ident is not None:
-                            if inside and previous_inside.get(ident) is False and signal == 'RED':
-                                entered_red = True
-                            next_inside[ident] = inside
                         color = (30,70,240) if inside else (0,200,240)
                         cv2.rectangle(view,(x1,y1),(x2,y2),color,2)
                         cv2.circle(view,foot,4,color,-1)
                         text_fit(view, f'{"영역 안" if inside else "보행자"} #{ident if ident is not None else "?"}',
                                  max(2,x1),max(20,y1-7),.5,color)
-                    previous_inside = next_inside
                     now = time.monotonic()
                     if n_crossing:
                         crossing_until = now + 1.0
-                    if entered_red:
-                        red_until = now + 1.0
                     if last_analysis_at is not None:
                         fps = 1 / max(.0001, now - last_analysis_at)
                         last_fps = .8*last_fps+.2*fps if last_fps else fps
                     last_analysis_at = now
                     frame_age_ms = (now - captured_at)*1000 if captured_at is not None else 0.0
-                    panel = draw_panel(height,width,signal,n_crossing,n_nearby,
-                                       now<crossing_until,now<red_until,last_fps,
-                                       live=is_live, frame_age_ms=frame_age_ms, roi_defined=roi is not None)
-                    display = np.hstack((view,panel))
+                    panel_args = (n_crossing, n_nearby, now < crossing_until, last_fps)
+                    panel_options = {'live': is_live, 'frame_age_ms': frame_age_ms,
+                                     'roi_defined': roi is not None}
                     if writer:
-                        writer.write(display)
-                    preview, _ = fit(display,a.max_width,a.max_height)
+                        panel = draw_panel(height, width, *panel_args, **panel_options)
+                        writer.write(np.hstack((view, panel)))
+                    preview_dirty = True
+
+            if panel_args is not None:
+                size = preview_size(initial_preview_size)
+                if preview_dirty or (size, paused) != display_state:
+                    preview = compose_preview(view, size, panel_args, panel_options)
+                    if paused:
+                        text_fit(preview, '일시 정지 | p=실시간 분석 재개', 16, 35, .8, (0,220,255))
                     cv2.imshow(TITLE, preview)
                     if playback:
                         playback.start()
+                    display_state = (size, paused)
+                    preview_dirty = False
             key = cv2.waitKey(10 if paused else 1) & 0xFF
             if key == ord('q') or cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
                 break
@@ -441,16 +472,6 @@ def main():
                     playback.pause() if paused else playback.resume()
                 last_analysis_at = None
                 last_fps = 0.0
-                if paused and preview is not None:
-                    paused_preview = preview.copy()
-                    text_fit(paused_preview, '일시 정지 | p=실시간 분석 재개', 16, 35, .8, (0,220,255))
-                    cv2.imshow(TITLE, paused_preview)
-            elif key == ord('g'):
-                signal = 'GREEN'
-            elif key == ord('r'):
-                signal = 'RED'
-            elif key == ord('u'):
-                signal = 'UNKNOWN'
             elif key == ord('a') and not a.fixed_roi:
                 # 모델이나 입력을 재시작하지 않고 최신 화면의 영역만 다시 찾습니다.
                 latest = live_capture.latest() if live_capture else None
@@ -458,8 +479,7 @@ def main():
                 new_roi = refresh_auto_roi(auto_frame, roi_path, device=a.device)
                 if new_roi is not None:
                     roi = new_roi
-                    previous_inside.clear()
-                    crossing_until = red_until = 0
+                    crossing_until = 0.0
                     paused = False
                     if playback:
                         playback.resume()
@@ -477,8 +497,7 @@ def main():
                 if new_roi is not None:
                     roi = new_roi
                     save_roi(roi_path, roi)
-                    previous_inside.clear()
-                    crossing_until = red_until = 0
+                    crossing_until = 0.0
                     paused = False
                     last_analysis_at = None
                     last_fps = 0.0

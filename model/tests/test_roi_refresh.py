@@ -64,8 +64,12 @@ class RoiRefreshTests(unittest.TestCase):
             stack.enter_context(patch.object(demo_camera, 'LatestFrameCapture', return_value=live))
             auto = stack.enter_context(patch.object(demo_camera, 'auto_detect_crosswalk_roi', side_effect=autos))
             manual_call = stack.enter_context(patch.object(demo_camera, 'select_roi', return_value=manual))
-            panel = stack.enter_context(patch.object(demo_camera, 'draw_panel', return_value=image.copy()))
+            panel = stack.enter_context(patch.object(
+                demo_camera, 'draw_panel',
+                side_effect=lambda h, w, *args, **kwargs: np.zeros((h, w, 3), dtype=np.uint8)))
             stack.enter_context(patch.object(cv2, 'namedWindow'))
+            stack.enter_context(patch.object(cv2, 'resizeWindow'))
+            stack.enter_context(patch.object(cv2, 'getWindowImageRect', return_value=(0, 0, 960, 540)))
             stack.enter_context(patch.object(cv2, 'imshow'))
             poll = stack.enter_context(patch.object(cv2, 'waitKey', side_effect=keys))
             stack.enter_context(patch.object(cv2, 'getWindowProperty', return_value=1))
@@ -150,9 +154,9 @@ class RoiRefreshTests(unittest.TestCase):
         manual.assert_called_once()
         self.assertEqual(self.saved(), regions)
         self.assertEqual(list(self.roi_file.parent.iterdir()), [self.roi_file])
-        self.assertEqual(panel.call_args.args[3:5], (2, 1))
+        self.assertEqual(panel.call_args.args[2:5], (2, 1, True))
         _, _, _, fixed_panel = self.run_demo([], [ord('q')], fixed=True, boxes=boxes)
-        self.assertEqual(fixed_panel.call_args.args[3:5], (2, 1))
+        self.assertEqual(fixed_panel.call_args.args[2:5], (2, 1, True))
 
     def test_failed_auto_after_manual_selection_preserves_manual_roi(self):
         roi = [.2, .3, .4, .5]
