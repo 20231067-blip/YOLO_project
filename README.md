@@ -17,25 +17,6 @@ u,보행자 신호 상태 수동 전환: 알 수 없음 (UNKNOWN)
 p,화면 일시 정지 / 재개
 q,프로그램 종료
 
-#### 팀원 및 역할분담
-이름    |  담당 역할   |   주요 수행 업무
-**한지호**  |   데이터 구축 & 시스템 테스트    |   Roboflow 데이터셋 수집·전처리, Git 협업 관리, 실시간 웹캠 연동 테스트 및 발표 준비
-**이여준**  |   AI 모델링   |   "YOLOv11 모델 학습·평가, 실시간 카메라 연결 및 사람 추적 알고리즘 구현
-**김아정**  |   인터페이스 & 시각화 설계   |   운전자 경고 전광판 인터페이스 설계 및 경고 알고리즘 구현
-
-
--- 발표 질의응답 -- 
-Q1. test 할 때, 어떻게 할 것인가?
-A1. 실시간으로 보여주는게 가장 좋은 방법이나, 야외촬영이 필요하기때문에 야외에서 테스트하는 장변을 촬영해서 발표할 것. 
-
--- 데이터셋 수집 사이트 -- 
-1. GitHub
-객체 탐지에 사용된 YOLO모델, 다양한 객체들을 탐지할 수 있게 학습된 모델 중 person클래스 선택 및 사용
-참고 GitHub 링크 : https://github.com/ultralytics/assets/releases/tag/v8.3.0
-2. Roboflow Universe
-야간 보행자 라벨링 데이터셋 활용, YOLO 학습용 데이터로 활용하기 편리
-사용 데이터셋 링크 : https://universe.roboflow.com/project/pedestrian-crosswalk-detection/dataset/2
-
 
 
 ### 2. 실시간 웹캠 시연 실행
@@ -45,20 +26,20 @@ cd model
 pip install -r requirements.txt
 pip install "numpy<2"
 
-# 실시간 웹캠 실행 (Windows 환경 권장 옵션)
+#### 실시간 웹캠 실행 (Windows 환경 권장 옵션)
 python scripts/demo_camera.py --source 0 --camera-backend msmf
 
-# 1. 런처 스크립트로 실시간 웹캠 실행 (권장)
+#### 1. 런처 스크립트로 실시간 웹캠 실행 (권장)
 python run_demo.py --source 0 --camera-backend msmf
 
-# 2. demo_camera.py 직접 실행
+#### 2. demo_camera.py 직접 실행
 python scripts/demo_camera.py --source 0 --camera-backend msmf
 
-# 3. 카메라 연결 상태만 빠르게 점검할 때
+#### 3. 카메라 연결 상태만 빠르게 점검할 때
 python scripts/demo_camera.py --source 0 --camera-backend msmf --check-camera
 
 
-> **참고:** 노트북에 적외선(IR) 카메라가 함께 탑재되어 기본 카메라(`0`) 화면이 깨질 경우 `--source 1`로 변경하여 실행하세요.
+> **참고:** 노트북에 적외선(IR) 카메라가 함께 탑재되어 기본 카메라(`0`) 화면이 깨질 경우 `--source 1`로 변경하여 실행
 
 
 ### 3. 시연 화면 단축키 안내
@@ -72,16 +53,28 @@ python scripts/demo_camera.py --source 0 --camera-backend msmf --check-camera
 | **`p`** | 화면 일시 정지 / 재개 |
 | **`q`** | 프로그램 종료 |
 
-### 4. 모델 학습 및 데이터 검증 (선택 사항)
 
 
-## 👥 팀원 및 역할 분담 (Team & Roles)
+## 팀원 및 역할 분담 (Team & Roles)
 
 | 이름 | 담당 역할 | 주요 수행 업무 |
 | --- | --- | --- |
 | **한지호** | 데이터 구축 & 시스템 테스트 | Roboflow 데이터셋 수집·전처리, Git 협업 관리, 실시간 웹캠 연동 테스트 및 발표 |
 | **이여준** | AI 모델링 & 알고리즘 구현 |   "YOLOv11 모델 학습·평가, 실시간 카메라 연결 및 사람 추적 알고리즘 구현
 | **김아정** | 인터페이스 & 시각화 설계   |   운전자 경고 전광판 인터페이스 설계 및 경고 알고리즘 구현  |
+
+
+-- 발표 질의응답 -- 
+Q1. test 할 때, 어떻게 할 것인가?
+A1. 실시간으로 보여주는게 가장 좋은 방법이나, 야외촬영이 필요하기때문에 야외에서 테스트하는 장변을 촬영해서 발표할 것. 
+
+-- 데이터셋 수집 사이트 -- 
+1. GitHub
+객체 탐지에 사용된 YOLO모델, 다양한 객체들을 탐지할 수 있게 학습된 모델 중 person클래스 선택 및 사용
+참고 GitHub 링크 : https://github.com/ultralytics/assets/releases/tag/v8.3.0
+2. Roboflow Universe
+야간 보행자 라벨링 데이터셋 활용, YOLO 학습용 데이터로 활용하기 편리
+사용 데이터셋 링크 : https://universe.roboflow.com/project/pedestrian-crosswalk-detection/dataset/2
 
 
 
@@ -124,7 +117,12 @@ python scripts/demo_camera.py --source 0 --camera-backend msmf --check-camera
 
 ### Week 3 진행상황
 1. 횡단보도 자동인식 & 원할 경우 수동인식 가능
-2. 경고 인터페이스 완성
+2. 경고 인터페이스 수정
 
 ### Week 4 계획
 1. 최종 테스트 영상 촬영
+
+### Week 4 최종 결과
+1. YOLO를 이용해 횡단보도 자동탐지
+2. 인터페이스 최종 완성
+3. 최종 테스트 영상 촬영
